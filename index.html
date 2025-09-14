@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cosmic_Rooted</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Inter', sans-serif;
+            color: white;
+        }
+        canvas {
+            display: block;
+            background-color: #0c0c1e;
+        }
+        #controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 15px;
+            border-radius: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        #controls label {
+            font-size: 14px;
+        }
+        #controls button {
+            background-color: #4a4a88;
+            color: white;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            white-space: nowrap;
+        }
+        #controls button:hover {
+            background-color: #6a6ad0;
+        }
+        #score {
+            font-size: 18px;
+            font-weight: 600;
+            color: #4ade80; /* A nice green for the score */
+            margin-top: 10px;
+        }
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 16px;
+            pointer-events: none;
+            animation: fadeInOut 5s ease-in-out infinite;
+        }
+
+        @keyframes fadeInOut {
+            0%, 100% { opacity: 0; }
+            50% { opacity: 1; }
+        }
+
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+</head>
+<body>
+
+    <canvas id="fireworksCanvas"></canvas>
+    <div id="controls">
+        <button id="autoButton">Toggle Auto-Launch</button>
+        <div id="score">Score: 0</div>
+    </div>
+    <div id="instructions">
+        Click or tap to shoot fireworks at the alien ships!
+    </div>
+
+    <script>
+        const canvas = document.getElementById('fireworksCanvas');
+        const ctx = canvas.getContext('2d');
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+        canvas.width = width;
+        canvas.height = height;
+
+        let fireworks = [];
+        let particles = [];
+        let alienShips = [];
+        let stars = [];
+        let score = 0;
+        let autoLaunch = true;
+        let launchInterval;
+        let alienSpawnInterval;
+        const MAX_PARTICLES = 1500; // To prevent performance issues
+
+        // --- State variables for user input ---
+        let isMouseDown = false;
+        let mouseX, mouseY;
+        const activeTouches = new Map();
+        let holdInterval = null;
+
+        const autoButton = document.getElementById('autoButton');
+        const instructions = document.getElementById('instructions');
+        const scoreEl = document.getElementById('score');
+
+        // --- Device Detection ---
+        const isMobile = /Mobi|Android|iPhone/i.test(navigator.userAgent);
+
+        autoButton.addEventListener('click', () => {
+            autoLaunch = !autoLaunch;
+            if (autoLaunch) {
+                startAutoLaunch();
+                autoButton.textContent = "Disable Auto-Launch";
+            } else {
+                stopAutoLaunch();
+                autoButton.textContent = "Enable Auto-Launch";
+            }
+        });
+
+
+        // Utility function to get a random number in a range
+        function random(min, max) {
+            return Math.random() * (max - min) + min;
+        }
+        
+        // Represents a single firework rocket
+        class Firework {
+            constructor(startX, startY, endX, endY) {
+                this.x = startX;
+                this.y = startY;
+                this.startX = startX;
+                this.startY = startY;
+                this.endX = endX;
+                this.endY = endY;
+                this.distanceToEnd = Math.sqrt(Math.pow(endX - startX, 2) + Math.pow(endY - startY, 2));
+                this.distanceTraveled = 0;
+                this.trail = [];
+                this.angle = Math.atan2(endY - startY, endX - startX);
+                this.speed = 2;
+                this.acceleration = 1.05;
+                this.brightness = random(50, 70);
+                this.hue = random(0, 360);
+                this.targetRadius = 1;
+            }
+
+            update(index) {
+                this.trail.push({ x: this.x, y: this.y });
+                if (this.trail.length > 5) {
+                    this.trail.shift();
+                }
+
+                this.speed *= this.acceleration;
+                const vx = Math.cos(this.angle) * this.speed;
+                const vy = Math.sin(this.angle) * this.speed;
+                this.distanceTraveled = Math.sqrt(Math.pow(this.x - this.startX, 2) + Math.pow(this.y - this.startY, 2));
+
+                if (this.distanceTraveled >= this.distanceToEnd) {
+                    fireworks.splice(index, 1);
+                    createParticles(this.endX, this.endY, this.hue);
+                    checkCollisions(this.endX, this.endY); // Check for hits on explosion
+                } else {
+                    this.x += vx;
+                    this.y += vy;
+                }
+            }
+
+            draw() {
+                ctx.beginPath();
+                const lastTrailPoint = this.trail[this.trail.length - 1] || { x: this.x, y: this.y };
+                ctx.moveTo(lastTrailPoint.x, lastTrailPoint.y);
+                ctx.lineTo(this.x, this.y);
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = `hsl(${this.hue}, 100%, ${this.brightness}%)`;
+                ctx.stroke();
+            }
+        }
+
+        // Represents a particle from an explosion
+        class Particle {
+            constructor(x, y, hue) {
+                this.x = x;
+                this.y = y;
+                this.angle = random(0, Math.PI * 2);
+                this.speed = random(1, 10);
+                this.friction = 0.95;
+                this.gravity = 1;
+                this.hue = random(hue - 20, hue + 20);
+                this.brightness = random(50, 80);
+                this.alpha = 1;
+                this.decay = random(0.015, 0.03);
+                this.trail = [];
+            }
+
+            update(index) {
+                this.trail.push({ x: this.x, y: this.y });
+                if (this.trail.length > 5) {
+                    this.trail.shift();
+                }
+
+                this.speed *= this.friction;
+                this.x += Math.cos(this.angle) * this.speed;
+                this.y += Math.sin(this.angle) * this.speed + this.gravity;
+                this.alpha -= this.decay;
+
+                if (this.alpha <= this.decay) {
+                    particles.splice(index, 1);
+                }
+            }
+
+            draw() {
+                ctx.beginPath();
+                const lastTrailPoint = this.trail[this.trail.length - 1] || { x: this.x, y: this.y };
+                ctx.moveTo(lastTrailPoint.x, lastTrailPoint.y);
+                ctx.lineTo(this.x, this.y);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = `hsla(${this.hue}, 100%, ${this.brightness}%, ${this.alpha})`;
+                ctx.stroke();
+            }
+        }
+
+        // Represents an alien ship
+        class AlienShip {
+            constructor() {
+                this.radius = random(15, 30);
+                this.x = Math.random() < 0.5 ? -this.radius : width + this.radius;
+                this.y = random(height * 0.1, height * 0.6);
+                this.speed = random(1, 3);
+                this.angle = this.x < 0 ? 0 : Math.PI; // Move towards the other side
+                this.vx = Math.cos(this.angle) * this.speed;
+                this.vy = 0; // Simple horizontal movement
+                this.scoreValue = 10; // Points for destroying this ship
+            }
+
+            update(index) {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Remove if it goes off screen
+                if (this.x < -this.radius * 2 || this.x > width + this.radius * 2) {
+                    alienShips.splice(index, 1);
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                
+                // UFO Body
+                ctx.fillStyle = '#9E9E9E'; // Grey saucer
+                ctx.beginPath();
+                ctx.ellipse(0, 0, this.radius, this.radius / 2.5, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                // UFO Dome
+                ctx.fillStyle = '#8BC34A'; // Green dome
+                ctx.beginPath();
+                ctx.arc(0, -this.radius / 5, this.radius / 2, Math.PI, 0);
+                ctx.fill();
+                
+                ctx.restore();
+            }
+        }
+
+        // Represents a smaller, faster alien ship
+        class ScoutShip {
+             constructor() {
+                this.radius = random(10, 20);
+                this.x = Math.random() < 0.5 ? -this.radius : width + this.radius;
+                this.y = random(height * 0.1, height * 0.7); // Can appear a bit lower
+                // Adjust speed based on the device for better playability
+                this.speed = isMobile ? random(2.5, 4) : random(3, 5); // Slower on mobile
+                this.angle = this.x < 0 ? 0 : Math.PI;
+                this.vx = Math.cos(this.angle) * this.speed;
+                this.vy = random(-0.5, 0.5); // Slight vertical bobbing
+                this.scoreValue = 25; // More points
+            }
+
+            update(index) {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Simple boundary check for bobbing
+                if (this.y < height * 0.05 || this.y > height * 0.75) {
+                    this.vy *= -1;
+                }
+
+                // Remove if it goes off screen
+                if (this.x < -this.radius * 2 || this.x > width + this.radius * 2) {
+                    alienShips.splice(index, 1);
+                }
+            }
+
+            draw() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                
+                // Scout Body (more angular)
+                ctx.fillStyle = '#BDBDBD'; // Lighter grey
+                ctx.beginPath();
+                ctx.moveTo(-this.radius, 0);
+                ctx.lineTo(this.radius, 0);
+                ctx.lineTo(this.radius * 0.7, this.radius / 2);
+                ctx.lineTo(-this.radius * 0.7, this.radius / 2);
+                ctx.closePath();
+                ctx.fill();
+
+                // Scout Cockpit
+                ctx.fillStyle = '#FF9800'; // Orange cockpit
+                ctx.beginPath();
+                ctx.arc(0, -this.radius / 4, this.radius / 2.5, Math.PI, 0);
+                ctx.fill();
+                
+                ctx.restore();
+            }
+        }
+
+        // Represents a star in the background starfield
+        class Star {
+            constructor() {
+                this.x = random(0, width);
+                this.y = random(0, height);
+                this.speed = random(0.5, 2);
+                this.radius = random(0.2, 1);
+                this.opacity = random(0.5, 1);
+            }
+
+            update() {
+                this.y += this.speed;
+                
+                // If star goes off the bottom of the screen, reset it to the top
+                if (this.y > height) {
+                    this.y = 0;
+                    this.x = random(0, width);
+                    this.speed = random(0.5, 2);
+                    this.radius = random(0.2, 1);
+                }
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, 255, 255, ${this.opacity})`;
+                ctx.fill();
+            }
+        }
+
+        function spawnAlienShip() {
+            // Add a chance to spawn a faster scout ship
+            if (Math.random() > 0.3) {
+                alienShips.push(new AlienShip());
+            } else {
+                alienShips.push(new ScoutShip());
+            }
+        }
+
+        function checkCollisions(explosionX, explosionY) {
+            const explosionRadius = 60; // The blast radius of the firework
+            for (let i = alienShips.length - 1; i >= 0; i--) {
+                const ship = alienShips[i];
+                const dx = ship.x - explosionX;
+                const dy = ship.y - explosionY;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (distance < explosionRadius + ship.radius) {
+                    // It's a hit!
+                    score += ship.scoreValue; // Use ship's specific score value
+                    scoreEl.textContent = `Score: ${score}`;
+                    
+                    // Create a green explosion for the alien ship
+                    createParticles(ship.x, ship.y, 120); // 120 hue is green
+                    
+                    // Remove the ship
+                    alienShips.splice(i, 1);
+                }
+            }
+        }
+
+        function createParticles(x, y, hue) {
+            // Stop creating new particles if we're at the limit to avoid slowdown
+            if (particles.length >= MAX_PARTICLES) {
+                return;
+            }
+            const particleCount = 100;
+            for (let i = 0; i < particleCount; i++) {
+                particles.push(new Particle(x, y, hue));
+            }
+        }
+
+        function launchFirework(targetX, targetY, startX = width / 2) {
+            const startY = height;
+            fireworks.push(new Firework(startX, startY, targetX, targetY));
+        }
+
+        function startLaunchInterval() {
+            if (holdInterval) return; // Interval is already running
+            holdInterval = setInterval(() => {
+                if (isMouseDown) {
+                    launchFirework(mouseX, mouseY);
+                }
+                activeTouches.forEach((touch) => {
+                    launchFirework(touch.x, touch.y);
+                });
+            }, 200);
+        }
+
+        function stopLaunchInterval() {
+            if (!isMouseDown && activeTouches.size === 0) {
+                clearInterval(holdInterval);
+                holdInterval = null;
+            }
+        }
+
+        // --- Mouse Event Handlers ---
+        function handleMouseDown(e) {
+            isMouseDown = true;
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+            instructions.style.display = 'none';
+            launchFirework(mouseX, mouseY);
+            startLaunchInterval();
+        }
+
+        function handleMouseMove(e) {
+            if (isMouseDown) {
+                mouseX = e.clientX;
+                mouseY = e.clientY;
+            }
+        }
+
+        function handleMouseUp() {
+            isMouseDown = false;
+            stopLaunchInterval();
+        }
+
+        // --- Touch Event Handlers ---
+        function handleTouchStart(e) {
+            e.preventDefault();
+            instructions.style.display = 'none';
+            for (const touch of e.changedTouches) {
+                activeTouches.set(touch.identifier, { x: touch.clientX, y: touch.clientY });
+                launchFirework(touch.clientX, touch.clientY);
+            }
+            startLaunchInterval();
+        }
+
+        function handleTouchMove(e) {
+            e.preventDefault();
+            for (const touch of e.changedTouches) {
+                if (activeTouches.has(touch.identifier)) {
+                    activeTouches.set(touch.identifier, { x: touch.clientX, y: touch.clientY });
+                }
+            }
+        }
+
+        function handleTouchEnd(e) {
+            e.preventDefault();
+            for (const touch of e.changedTouches) {
+                activeTouches.delete(touch.identifier);
+            }
+            stopLaunchInterval();
+        }
+
+        // --- Attach Event Listeners ---
+        canvas.addEventListener('mousedown', handleMouseDown);
+        canvas.addEventListener('mousemove', handleMouseMove);
+        canvas.addEventListener('mouseup', handleMouseUp);
+        canvas.addEventListener('mouseleave', handleMouseUp);
+
+        canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+        canvas.addEventListener('touchmove', handleTouchMove, { passive: false });
+        canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
+        canvas.addEventListener('touchcancel', handleTouchEnd, { passive: false });
+
+
+        window.addEventListener('resize', () => {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        });
+        
+        function startAutoLaunch() {
+            if(!launchInterval) {
+                 launchInterval = setInterval(() => {
+                    if (autoLaunch) {
+                        const randomStartX = random(width * 0.2, width * 0.8);
+                        const randomTargetX = random(width * 0.2, width * 0.8);
+                        const randomTargetY = random(0, height / 2);
+                        launchFirework(randomTargetX, randomTargetY, randomStartX);
+                    }
+                }, 1200);
+            }
+        }
+
+        function stopAutoLaunch() {
+            clearInterval(launchInterval);
+            launchInterval = null;
+        }
+        
+        function initStars() {
+            const starCount = 50;
+            for (let i = 0; i < starCount; i++) {
+                stars.push(new Star());
+            }
+        }
+
+        function startGame() {
+             alienSpawnInterval = setInterval(spawnAlienShip, 2000); // Spawn a new ship every 2 seconds
+        }
+
+        // --- Main Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            // Use a solid background color to prevent trails on stars.
+            // This makes them look like crisp dots.
+            ctx.fillStyle = '#0c0c1e';
+            ctx.fillRect(0, 0, width, height);
+
+            // --- UPDATE all game objects first ---
+            for (const star of stars) {
+                star.update();
+            }
+            for (let i = fireworks.length - 1; i >= 0; i--) {
+                fireworks[i].update(i);
+            }
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update(i);
+            }
+            for (let i = alienShips.length - 1; i >= 0; i--) {
+                alienShips[i].update(i);
+            }
+
+            // --- THEN DRAW all game objects ---
+            for (const star of stars) {
+                star.draw();
+            }
+            // Use a forward loop for drawing, no need to go in reverse
+            for (const firework of fireworks) {
+                firework.draw();
+            }
+            for (const particle of particles) {
+                particle.draw();
+            }
+            for (const ship of alienShips) {
+                ship.draw();
+            }
+        }
+
+        // Initial setup
+        window.onload = function() {
+            autoButton.textContent = "Disable Auto-Launch";
+            initStars();
+            startAutoLaunch();
+            startGame();
+            animate();
+        };
+
+    </script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
